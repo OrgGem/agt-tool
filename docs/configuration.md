@@ -74,6 +74,29 @@ conversation text, credentials or the selected model name. Missing or ambiguous
 limits remain unknown. This lookup and the transcript reader never change model
 configuration, rewrite transcripts or trigger a generation request.
 
+## Desktop session statistics
+
+Choose **Stats** beside the model selector to open the active conversation’s recorded
+token usage and checklist. **Refresh** reads the current snapshot again. Totals cover
+the selected Desktop conversation across models and turns. Gateway request history
+has its own dashboard. During a conversation switch, Stats waits for the pane’s
+identifiers to agree before opening the new checklist.
+
+A generation linked to several planner steps counts once. The reader adds
+transcript usage for steps it can distinguish from recorded generations. When
+missing step indices leave the two sources ambiguous, Stats uses the available
+SQLite measurement for that portion and marks the summary as partial.
+
+**New input** and **Cached input** are separate counts. Cache hit rate is the
+cached share of their sum. Generation speed divides output tokens by the combined
+duration of requests with usable timing. Streamed responses use streaming time.
+Short or buffered responses use whole-request time when available. Checkpoint calls
+can contribute tokens to the total. Speed uses generation requests only.
+
+The checklist shows the latest available plan from the conversation’s
+`update_steps` calls or `task.md`. Nested Markdown checklists count leaf tasks.
+Missing token records, timing or checklist data are shown as unavailable.
+
 ## Image inputs
 
 Choose a model and endpoint that actually support image understanding. Discovery

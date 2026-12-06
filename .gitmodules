@@ -1,0 +1,3 @@
+[submodule "agy-powertools"]
+	path = agy-powertools
+	url = https://github.com/WhiteBr1ck/agy-powertools.git

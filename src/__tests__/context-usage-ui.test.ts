@@ -26,9 +26,16 @@ async function fixture(html = composer, route = `/c/${idA}`) {
   windows.push(dom);
   await new Promise<void>((done) => dom.window.addEventListener('DOMContentLoaded', () => done(), { once: true }));
   const requests: { payload: any; resolve: (value: any) => void }[] = [];
+  const statsRequests: { id: unknown; resolve: (value: unknown) => void }[] = [];
+  // jsdom does not implement native HTMLDialogElement modal methods.
+  Object.assign(dom.window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true; },
+    close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new dom.window.Event('close')); },
+  });
   const invoke = vi.fn((channel: string, payload?: unknown) => {
     if (channel === 'storage:get-custom-models') return Promise.resolve([]);
     if (channel === 'storage:get-chat-context-usage') return new Promise((resolve) => requests.push({ payload, resolve }));
+    if (channel === 'storage:get-session-stats') return new Promise((resolve) => statsRequests.push({ id: payload, resolve }));
     throw new Error(`Unexpected IPC ${channel}`);
   });
   Object.assign(dom.getInternalVMContext(), {
@@ -40,7 +47,7 @@ async function fixture(html = composer, route = `/c/${idA}`) {
   runInContext(preload, dom.getInternalVMContext());
   dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
   await settle();
-  return { dom, requests, invoke, ring: () => dom.window.document.querySelector<HTMLButtonElement>('[data-agy-context-ring]')! };
+  return { dom, requests, statsRequests, invoke, ring: () => dom.window.document.querySelector<HTMLButtonElement>('[data-agy-context-ring]')! };
 }
 describe('reactive context ring', () => {
   it('mounts after native renderer hydration and identifies estimates honestly', async () => {
@@ -169,5 +176,126 @@ describe('reactive context ring', () => {
     expect(f.dom.window.document.querySelectorAll('[data-agy-context-ring]')).toHaveLength(1);
     expect(f.ring().title).toContain('~200 tokens');
     expect(f.ring().title).not.toContain('90,000');
+  });
+});
+
+describe('Desktop session statistics panel', () => {
+  const button = '[data-agy-session-stats-button]';
+  const panel = 'dialog[data-agy-session-stats]';
+
+  it('loads on demand for the selected pane, refreshes explicitly, and renders task titles as plain text', async () => {
+    const f = await fixture('<section data-conversation-id="' + idA + '">' + composer + '</section>' +
+      '<section data-conversation-id="' + idB + '">' + composer + '</section>', '/c/' + idA);
+    const doc = f.dom.window.document;
+    expect(f.statsRequests).toHaveLength(0);
+    const buttons = doc.querySelectorAll<HTMLButtonElement>(button);
+    expect(buttons).toHaveLength(2);
+    buttons[1].click();
+    expect(f.statsRequests.map(req => req.id)).toEqual([idB]);
+    const dialog = doc.querySelector<HTMLDialogElement>(panel)!;
+    const refresh = dialog.querySelector<HTMLButtonElement>('[data-refresh]')!;
+    expect(refresh.disabled).toBe(true);
+    f.statsRequests[0].resolve({ conversationId: idB, partial: false,
+      usage: { inputTokens: 5, cacheReadTokens: 5, outputTokens: 9, totalTokens: 19, cacheHitPercent: 50, tokensPerSecond: 3 },
+      checklist: { completed: 1, source: 'task.md', tasks: [{ title: '<b>Test</b>', status: 'complete' }] },
+    });
+    await settle();
+    expect(dialog.textContent).toContain('1 of 1 complete');
+    expect(dialog.textContent).toContain('<b>Test</b>');
+    expect(dialog.querySelector('b')).toBeNull();
+    expect(dialog.textContent).toContain('3 tok/s');
+    f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+    expect(f.statsRequests).toHaveLength(1);
+    refresh.click();
+    expect(f.statsRequests[1].id).toBe(idB);
+    f.statsRequests[1].resolve({ conversationId: idB, usage: null, checklist: null, partial: false });
+    await settle();
+    expect(dialog.textContent).toContain('Token usage is unavailable');
+    expect(dialog.textContent).not.toContain('3 tok/s');
+    dialog.querySelector<HTMLButtonElement>('[data-close]')!.click();
+    expect(doc.querySelector(panel)).toBeNull();
+    expect(doc.querySelectorAll('[data-agy-context-ring]')).toHaveLength(2);
+  });
+
+  it('discards a pending response when switching sessions, and removes its controls on teardown', async () => {
+    const f = await fixture();
+    const doc = f.dom.window.document;
+    doc.querySelector<HTMLButtonElement>(button)!.click();
+    f.dom.window.history.pushState({}, '', '/c/' + idB);
+    f.dom.window.dispatchEvent(new f.dom.window.PopStateEvent('popstate'));
+    expect(doc.querySelector(panel)).toBeNull();
+    doc.querySelector<HTMLButtonElement>(button)!.click();
+    f.statsRequests[0].resolve({ conversationId: idA, usage: null, partial: false,
+      checklist: { completed: 0, tasks: [{ status: 'pending', title: 'Old conversation task' }], source: 'task.md' } });
+    await settle();
+    expect(doc.querySelector(panel)?.textContent).toContain('Loading');
+    expect(doc.body.textContent).not.toContain('Old conversation task');
+    f.dom.window.dispatchEvent(new f.dom.window.Event('pagehide'));
+    f.statsRequests[1].resolve({ conversationId: idB, usage: null, checklist: null });
+    await settle();
+    expect(doc.querySelector(panel)).toBeNull();
+    expect(doc.querySelector(button)).toBeNull();
+  });
+
+  it('withholds stats for conflicting pane and Fiber IDs, then opens the newly identified session', async () => {
+    const f = await fixture('<section data-conversation-id="' + idA + '">' + composer + '</section>');
+    const { document: doc } = f.dom.window;
+    const box = doc.querySelector('[data-testid="agent-input-box"]') as any;
+    box.__reactFiberFixture = { memoizedProps: { conversationId: idA } };
+    const open = doc.querySelector<HTMLButtonElement>(button)!;
+    open.click();
+    doc.querySelector('section')!.dataset.conversationId = idB;
+    f.dom.window.history.pushState({}, '', '/c/' + idB);
+    f.statsRequests[0].resolve({ conversationId: idA, usage: null, partial: false,
+      checklist: { completed: 0, tasks: [{ status: 'pending', title: 'Stale plan' }], source: 'task.md' } });
+    await settle();
+    expect(doc.querySelector(panel)).toBeNull();
+    open.click();
+    expect(f.statsRequests.map(req => req.id)).toEqual([idA]);
+    box.__reactFiberFixture.memoizedProps.conversationId = idB;
+    f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+    doc.querySelector<HTMLButtonElement>(button)!.click();
+    expect(f.statsRequests.map(req => req.id)).toEqual([idA, idB]);
+  });
+
+  it.each(['pushState', 'replaceState'] as const)('dismisses visible progress after route-only %s', async (method) => {
+    const f = await fixture();
+    const { document: doc, history } = f.dom.window;
+    doc.querySelector<HTMLButtonElement>(button)!.click();
+    f.statsRequests[0].resolve({ conversationId: idA, usage: null, partial: false,
+      checklist: { completed: 1, tasks: [{ status: 'complete', title: 'Finished in A' }], source: 'task.md' } });
+    await settle();
+    // Let mutations from opening the dialog drain before changing only the URL.
+    await new Promise(resolve => f.dom.window.setTimeout(resolve, 200));
+    expect(doc.querySelector(panel)?.textContent).toContain('Finished in A');
+    history[method]({}, '', '/c/' + idB);
+    await vi.waitFor(() => expect(doc.querySelector(panel)).toBeNull(), { timeout: 700 });
+    expect(f.statsRequests.map(req => req.id)).toEqual([idA]);
+    doc.querySelector<HTMLButtonElement>(button)!.click();
+    expect(f.statsRequests.map(req => req.id)).toEqual([idA, idB]);
+  });
+
+  it('reacts to a committed Chromium navigation and removes its listener on close', async () => {
+    const f = await fixture();
+    const { document: doc, history } = f.dom.window;
+    // jsdom has no Navigation API. Chromium fires currententrychange after the new URL is committed.
+    const navigation = Object.assign(new f.dom.window.EventTarget(), { currentEntry: {} });
+    Object.defineProperty(f.dom.window, 'navigation', { value: navigation, configurable: true });
+    const removed = vi.spyOn(navigation, 'removeEventListener');
+    doc.querySelector<HTMLButtonElement>(button)!.click();
+    history.replaceState({}, '', '/c/' + idA + '?view=chat');
+    navigation.dispatchEvent(new f.dom.window.Event('currententrychange'));
+    expect(doc.querySelector(panel)).not.toBeNull();
+    history.pushState({}, '', '/c/' + idB);
+    navigation.dispatchEvent(new f.dom.window.Event('currententrychange'));
+    expect(doc.querySelector(panel)).toBeNull();
+    expect(removed).toHaveBeenCalledWith('currententrychange', expect.any(Function));
+  });
+
+  it('only offers statistics for an identified conversation', async () => {
+    const f = await fixture(composer, '/');
+    expect(f.dom.window.document.querySelector(button)).toBeNull();
+    expect(f.statsRequests).toHaveLength(0);
+    expect(f.ring()).not.toBeNull();
   });
 });

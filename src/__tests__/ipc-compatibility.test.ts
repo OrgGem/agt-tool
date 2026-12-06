@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createModelManager } from '../modelManagement';
+import { getDesktopSessionStats } from '../sessionStats';
 import { createModelActions } from '../modelActions';
 import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -99,6 +100,7 @@ function createFixture(customOnly = false) {
     'node:path': path,
     './modelManagement': { createModelManager },
     './modelActions': { createModelActions },
+    './sessionStats': { getDesktopSessionStats },
     child_process: {},
     'electron-updater': { autoUpdater: {} },
     'electron-log/main': {},
@@ -278,8 +280,21 @@ describe('standalone custom model addon', () => {
       'storage:get-diagnostics',
       'storage:clear-diagnostics',
       'storage:get-chat-context-usage',
+      'storage:get-session-stats',
     ]);
     expect(fixture.exposed).toEqual({});
+  });
+
+  it('serves session statistics only on Desktop and rejects a path supplied by the renderer', async () => {
+    const fixture = createFixture(true);
+    const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    await expect(fixture.invoke('storage:get-session-stats', id)).resolves.toEqual({
+      conversationId: id, usage: null, checklist: null, partial: false,
+    });
+    await expect(fixture.invoke('storage:get-session-stats', '../' + id)).resolves.toBeNull();
+    expect(createModelActions(createModelManager(fixture.homePath, {
+      encryptString: (value) => value, decryptString: (value) => value,
+    }, async () => {}))).not.toHaveProperty('storage:get-session-stats');
   });
 
   it('persists, masks, edits and deletes models using the existing configuration location', async () => {

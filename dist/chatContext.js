@@ -39,6 +39,7 @@ exports.getChatContextUsage = getChatContextUsage;
 exports.discoverContextLimit = discoverContextLimit;
 exports.getContextInformation = getContextInformation;
 /** Read-only context information. Native transcripts omit system prompts and usage metadata. */
+const providerContext_1 = require("./providerContext");
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const readline = __importStar(require("node:readline"));
@@ -244,9 +245,18 @@ async function discoverContextLimit(modelName, provider) {
 async function getContextInformation(payload, dataDirectory, models) {
     const request = payload && typeof payload === 'object' ? payload : {};
     const id = request.conversationId || findConversationIdByTitle(request.title, dataDirectory);
-    const result = await getChatContextUsage(id, dataDirectory);
     const name = typeof request.modelName === 'string' && request.modelName.length <= 512 ? request.modelName : '';
     const configured = findContextModel(name, models);
+    const providerName = configured?.externalModelName || name;
+    // Generation metadata records the upstream name, so a shared name cannot identify the selected alias.
+    const sharedUpstream = models.filter((model) => model.externalModelName?.toLowerCase() === providerName.toLowerCase()).length > 1;
+    const filename = typeof id === 'string' && UUID.test(id) && name && !sharedUpstream
+        ? path.join(dataDirectory, 'conversations', id + '.db') : undefined;
+    const tokens = filename && await fs.promises.access(filename).then(() => true, () => false)
+        ? (0, providerContext_1.readProviderTokens)(filename, providerName) : undefined;
+    const result = tokens === undefined
+        ? await getChatContextUsage(id, dataDirectory)
+        : { conversationId: id, source: 'provider', currentTokens: tokens };
     if (validLimit(configured?.contextWindow)) {
         result.maxTokens = configured.contextWindow;
         result.limitSource = 'configured';
