@@ -3,10 +3,12 @@ import { app, ipcMain, shell } from 'electron';
 import * as path from 'node:path';
 import * as cryptoStore from './cryptoStore';
 import { createModelManager } from './modelManagement';
+import { getDesktopSessionStats } from './sessionStats';
 import { createModelActions } from './modelActions';
 
 export function registerCustomModelHandlers(): void {
-  const manager = createModelManager(path.join(app.getPath('home'), '.gemini', 'antigravity'), cryptoStore, (url) =>
+  const dataDirectory = path.join(app.getPath('home'), '.gemini', 'antigravity');
+  const manager = createModelManager(dataDirectory, cryptoStore, (url) =>
     shell.openExternal(url),
   );
   const handle = (channel: string, action: (...args: unknown[]) => unknown) => {
@@ -21,4 +23,5 @@ export function registerCustomModelHandlers(): void {
     });
   };
   for (const [channel, action] of Object.entries(createModelActions(manager))) handle(channel, action);
+  handle('storage:get-session-stats', (id) => getDesktopSessionStats(dataDirectory, id));
 }

@@ -1,4 +1,5 @@
 /** Read-only context information. Native transcripts omit system prompts and usage metadata. */
+import { readProviderTokens } from './providerContext';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
@@ -18,8 +19,8 @@ export interface ChatContextRequest {
 }
 export interface ChatContextUsage {
   conversationId: string;
-  source: 'estimated' | 'unavailable';
-  /** Visible transcript only: excludes hidden prompts, tool definitions and images. */
+  source: 'provider' | 'estimated' | 'unavailable';
+  /** Provider input count or a visible transcript estimate, as identified by source. */
   currentTokens?: number;
   maxTokens?: number;
   limitSource?: 'configured' | 'public-catalog';
@@ -208,9 +209,19 @@ export async function getContextInformation(
 ): Promise<ChatContextUsage> {
   const request: ChatContextRequest = payload && typeof payload === 'object' ? payload : {};
   const id = request.conversationId || findConversationIdByTitle(request.title, dataDirectory);
-  const result = await getChatContextUsage(id, dataDirectory);
   const name = typeof request.modelName === 'string' && request.modelName.length <= 512 ? request.modelName : '';
   const configured = findContextModel(name, models);
+  const providerName = configured?.externalModelName || name;
+  // Generation metadata records the upstream name, so a shared name cannot identify the selected alias.
+  const sharedUpstream = models.filter((model) =>
+    model.externalModelName?.toLowerCase() === providerName.toLowerCase()).length > 1;
+  const filename = typeof id === 'string' && UUID.test(id) && name && !sharedUpstream
+    ? path.join(dataDirectory, 'conversations', id + '.db') : undefined;
+  const tokens = filename && await fs.promises.access(filename).then(() => true, () => false)
+    ? readProviderTokens(filename, providerName) : undefined;
+  const result: ChatContextUsage = tokens === undefined
+    ? await getChatContextUsage(id, dataDirectory)
+    : { conversationId: id!, source: 'provider', currentTokens: tokens };
   if (validLimit(configured?.contextWindow)) {
     result.maxTokens = configured.contextWindow;
     result.limitSource = 'configured';

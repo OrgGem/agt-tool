@@ -39,9 +39,11 @@ const electron_1 = require("electron");
 const path = __importStar(require("node:path"));
 const cryptoStore = __importStar(require("./cryptoStore"));
 const modelManagement_1 = require("./modelManagement");
+const sessionStats_1 = require("./sessionStats");
 const modelActions_1 = require("./modelActions");
 function registerCustomModelHandlers() {
-    const manager = (0, modelManagement_1.createModelManager)(path.join(electron_1.app.getPath('home'), '.gemini', 'antigravity'), cryptoStore, (url) => electron_1.shell.openExternal(url));
+    const dataDirectory = path.join(electron_1.app.getPath('home'), '.gemini', 'antigravity');
+    const manager = (0, modelManagement_1.createModelManager)(dataDirectory, cryptoStore, (url) => electron_1.shell.openExternal(url));
     const handle = (channel, action) => {
         electron_1.ipcMain.handle(channel, async (_event, ...args) => {
             try {
@@ -57,5 +59,6 @@ function registerCustomModelHandlers() {
     };
     for (const [channel, action] of Object.entries((0, modelActions_1.createModelActions)(manager)))
         handle(channel, action);
+    handle('storage:get-session-stats', (id) => (0, sessionStats_1.getDesktopSessionStats)(dataDirectory, id));
 }
 //# sourceMappingURL=customIpc.js.map

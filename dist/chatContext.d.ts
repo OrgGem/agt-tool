@@ -13,8 +13,8 @@ export interface ChatContextRequest {
 }
 export interface ChatContextUsage {
     conversationId: string;
-    source: 'estimated' | 'unavailable';
-    /** Visible transcript only: excludes hidden prompts, tool definitions and images. */
+    source: 'provider' | 'estimated' | 'unavailable';
+    /** Provider input count or a visible transcript estimate, as identified by source. */
     currentTokens?: number;
     maxTokens?: number;
     limitSource?: 'configured' | 'public-catalog';

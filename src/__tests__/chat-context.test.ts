@@ -160,3 +160,41 @@ describe('context limits and profile isolation', () => {
     expect(manager.store.read()[0].googlePool).toEqual({ strategy: 'round-robin', maxConcurrency: 2 });
   });
 });
+
+describe('Desktop provider usage', () => {
+  it('uses input and cache tokens only for the matching model and latest covered step', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { getContextInformation } = await import('../chatContext');
+    const root = directory();
+    transcript(root, [message('abcd')]);
+    fs.mkdirSync(path.join(root, 'conversations'));
+    const db = new DatabaseSync(path.join(root, 'conversations', id + '.db'));
+    try {
+      db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY); INSERT INTO steps VALUES (1)');
+      // Chat fields: usage { input: 60, cache: 10 }, model name "x".
+      const chat = [34, 4, 16, 60, 40, 10, 170, 1, 1, 120];
+      const generation = Buffer.from([10, chat.length, ...chat, 18, 1, 1]);
+      db.prepare('INSERT INTO gen_metadata VALUES (1, ?)').run(generation);
+      const query = (modelName: string) => getContextInformation({ conversationId: id, modelName }, root, []);
+      expect(await query('x')).toMatchObject({ source: 'provider', currentTokens: 70 });
+      expect(await query('y')).toMatchObject({ source: 'estimated', currentTokens: 1 });
+      const aliasA = { name: 'A', externalModelName: 'x', contextWindow: 1000 };
+      const aliasB = { name: 'B', externalModelName: 'X', contextWindow: 2000 };
+      const queryAliases = (modelName: string, models = [aliasA, aliasB]) =>
+        getContextInformation({ conversationId: id, modelName }, root, models);
+      for (const alias of [aliasA, aliasB]) {
+        expect(await queryAliases(alias.name)).toMatchObject({
+          source: 'estimated', currentTokens: 1, maxTokens: alias.contextWindow, limitSource: 'configured',
+        });
+      }
+      expect(await queryAliases('x')).toMatchObject({ source: 'estimated', currentTokens: 1 });
+      expect(await queryAliases('A', [aliasA])).toMatchObject({
+        source: 'provider', currentTokens: 70, maxTokens: 1000,
+      });
+      db.exec('INSERT INTO steps VALUES (2)');
+      expect(await query('x')).toMatchObject({ source: 'estimated', currentTokens: 1 });
+    } finally {
+      db.close();
+    }
+  });
+});
